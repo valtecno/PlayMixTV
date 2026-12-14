@@ -153,6 +153,10 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // El perfil activo pudo cambiar en otra pantalla: refrescar el nombre mostrado.
+        binding.tvServer.text = textoSistemaYPerfil(
+            Session.server(this).takeIf { it.isNotBlank() }?.let { Servers.labelFor(it) } ?: "—"
+        )
         // Al volver de "Agregar cuenta" (el diálogo de Cuentas ya se había
         // cerrado antes de salir, así que no hay a dónde volver dentro de
         // él) esta pantalla se quedaba sin nada visualmente seleccionado:
