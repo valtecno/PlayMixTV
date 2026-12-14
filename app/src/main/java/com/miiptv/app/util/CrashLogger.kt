@@ -75,7 +75,8 @@ object CrashLogger {
         }
 
         // Se sobrescribe: solo importa el último cierre, no un historial.
-        archivo.writeText(texto)
+        // Sin credenciales: la traza puede incluir URLs de Xtream (ver Redaccion).
+        archivo.writeText(Redaccion.limpiar(texto))
     }
 
     /** Texto del último cierre guardado, o null si no hay ninguno todavía. */

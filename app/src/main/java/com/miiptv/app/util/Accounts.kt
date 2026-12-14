@@ -16,19 +16,42 @@ object Accounts {
     private const val KEY = "saved"
     private val gson = Gson()
 
+    /** Cuenta tal como la usa la app: la contraseña ya está descifrada en memoria. */
     data class Account(val serverUrl: String, val username: String, val password: String) {
         val serverLabel: String get() = Servers.labelFor(serverUrl)
     }
 
+    /**
+     * Forma en disco. La contraseña va cifrada con el Android Keystore
+     * (ver CryptoUtil). [password] queda solo para cuentas guardadas por una
+     * versión anterior o en aparatos sin Keystore compatible (API 21-22): se
+     * migra a [passwordEnc] la próxima vez que se lee o guarda la lista.
+     */
+    private data class Guardada(
+        val serverUrl: String,
+        val username: String,
+        val passwordEnc: String? = null,
+        val password: String? = null
+    )
+
     fun getAll(context: Context): List<Account> {
         val json = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
             ?: return emptyList()
-        val type = object : TypeToken<List<Account>>() {}.type
-        return try {
+        val type = object : TypeToken<List<Guardada>>() {}.type
+        val guardadas: List<Guardada> = try {
             gson.fromJson(json, type) ?: emptyList()
         } catch (e: Exception) {
             emptyList()
         }
+        val cuentas = guardadas.map { g ->
+            val clave = g.passwordEnc?.let { CryptoUtil.decrypt(it) } ?: g.password ?: ""
+            Account(g.serverUrl, g.username, clave)
+        }
+        // Migra en el acto las cuentas que todavía tienen la clave en texto plano.
+        if (guardadas.any { it.passwordEnc == null && it.password != null }) {
+            persist(context, cuentas)
+        }
+        return cuentas
     }
 
     /** Guarda (o actualiza) la cuenta de ese servidor. Solo una cuenta por servidor. */
@@ -57,8 +80,13 @@ object Accounts {
     }
 
     private fun persist(context: Context, list: List<Account>) {
+        val guardadas = list.map { c ->
+            val cifrada = CryptoUtil.encrypt(c.password)
+            if (cifrada != null) Guardada(c.serverUrl, c.username, passwordEnc = cifrada)
+            else Guardada(c.serverUrl, c.username, password = c.password)
+        }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY, gson.toJson(list))
+            .putString(KEY, gson.toJson(guardadas))
             .apply()
     }
 }

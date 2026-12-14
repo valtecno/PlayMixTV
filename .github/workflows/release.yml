@@ -73,6 +73,11 @@ jobs:
             -Pplaymix.servers="$PLAYMIX_SERVERS" \
             --no-daemon
 
+      # El keystore solo hace falta para firmar; no debe quedar en el runner.
+      - name: Borrar keystore del runner
+        if: always()
+        run: rm -f playmix-release.keystore
+
       - name: Preparar APK
         run: |
           mkdir -p release

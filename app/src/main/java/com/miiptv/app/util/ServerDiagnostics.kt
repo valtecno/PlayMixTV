@@ -45,7 +45,7 @@ object ServerDiagnostics {
     fun run(context: Context, onResult: (String) -> Unit) {
         val ctx = context.applicationContext
         Thread {
-            val informe = buildReport(ctx)
+            val informe = Redaccion.limpiar(buildReport(ctx))
             ui.post { onResult(informe) }
         }.start()
     }
@@ -60,7 +60,7 @@ object ServerDiagnostics {
         val sistema = Servers.labelFor(base)
         val sb = StringBuilder()
         sb.append("Sistema: ").append(sistema).append('\n')
-        sb.append("Usuario: ").append(user).append("\n\n")
+        sb.append("Usuario: ").append(user.take(2)).append("***").append("\n\n")
 
         val pruebas = listOf(
             "Login" to "",
