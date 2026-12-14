@@ -82,6 +82,21 @@ object DataSync {
         return "$server|$user".replace(Regex("[^A-Za-z0-9]"), "_").take(80)
     }
 
+    /**
+     * Clave en la nube del perfil ACTIVO: cuenta + nombre del perfil.
+     *
+     * El nombre (no el profileId) es lo que identifica al perfil entre
+     * equipos: el profileId se genera en cada teléfono, así que "juan" en el
+     * equipo A y "juan" en el equipo B tienen ids distintos pero el mismo
+     * respaldo en la nube. Los perfiles distintos de una misma cuenta ya no se
+     * pisan entre sí.
+     */
+    private fun cuentaNube(context: Context): String {
+        val base = accountKey(context)
+        val perfil = Profiles.active(context) ?: return base
+        return "${base}__${slugPerfil(perfil.name)}"
+    }
+
     private fun haySesion(context: Context) =
         Session.server(context).isNotBlank() && Session.username(context).isNotBlank()
 
@@ -111,11 +126,11 @@ object DataSync {
      */
     fun lastSyncAt(context: Context): Long =
         context.getSharedPreferences(PREFS_ESTADO, Context.MODE_PRIVATE)
-            .getLong(KEY_ULTIMA + "_" + accountKey(context), 0L)
+            .getLong(KEY_ULTIMA + "_" + cuentaNube(context), 0L)
 
     private fun marcarSincronizado(context: Context) {
         context.getSharedPreferences(PREFS_ESTADO, Context.MODE_PRIVATE)
-            .edit().putLong(KEY_ULTIMA + "_" + accountKey(context), System.currentTimeMillis()).apply()
+            .edit().putLong(KEY_ULTIMA + "_" + cuentaNube(context), System.currentTimeMillis()).apply()
     }
 
     /**
@@ -135,7 +150,7 @@ object DataSync {
     fun scheduleBackup(context: Context) {
         if (!haySesion(context) || esPerfilNinos(context)) return
         val app = context.applicationContext
-        val cuenta = accountKey(context)
+        val cuenta = cuentaNube(context)
         pendingPush?.let { ui.removeCallbacks(it) }
         // Se guarda la cuenta activa al momento de programar. Si para cuando
         // se cumplen los 8s la cuenta activa cambió (el usuario cambió de
@@ -164,7 +179,7 @@ object DataSync {
             onDone(false)
             return
         }
-        val cuenta = accountKey(context)
+        val cuenta = cuentaNube(context)
         if (cuentaEsperada != null && cuentaEsperada != cuenta) {
             onDone(false)
             return
@@ -216,57 +231,97 @@ object DataSync {
             onDone(true)
             return
         }
-        val cuenta = accountKey(context)
+        obtenerBlob(cuentaNube(context)) { ok, json ->
+            if (ok && json.isNullOrBlank() && heredaRespaldoLegado(context)) {
+                // Respaldo de ANTES de los perfiles: un solo blob para toda la
+                // cuenta. Solo lo hereda el perfil p1, igual que hereda los
+                // datos locales viejos (ver Profiles.activeKey). Al aplicarlo,
+                // backupNow lo sube a la clave nueva del perfil: la migración
+                // ocurre sola y el blob viejo queda sin tocar.
+                obtenerBlob(accountKey(context)) { okLegado, legado ->
+                    aplicarRemoto(context, okLegado, legado, onDone)
+                }
+            } else {
+                aplicarRemoto(context, ok, json, onDone)
+            }
+        }
+    }
+
+    /** Solo el perfil p1 (el heredero de los datos anteriores a los perfiles) puede tomar el respaldo legado. */
+    private fun heredaRespaldoLegado(context: Context): Boolean =
+        Profiles.active(context)?.profileId == "p1"
+
+    private fun obtenerBlob(cuenta: String, alTerminar: (ok: Boolean, json: String?) -> Unit) {
         SyncApi.instance.obtener(cuenta = cuenta).enqueue(object : Callback<SyncGetResponse> {
             override fun onResponse(call: Call<SyncGetResponse>, response: Response<SyncGetResponse>) {
-                val json = response.body()?.datos
-                if (!response.isSuccessful) {
-                    onDone(false)
-                    return
-                }
-                if (json.isNullOrBlank()) {
-                    // Nada en la nube todavía (cuenta nueva, o recién
-                    // subiendo este código por primera vez a un usuario que
-                    // ya tenía favoritos/historial locales). Sin esto, esos
-                    // datos locales quedaban solo en el equipo hasta el
-                    // próximo cambio manual: exactamente lo que esta función
-                    // existe para evitar.
-                    backupNow(context) { ok -> ui.post { onDone(ok) } }
-                    return
-                }
-                worker.execute {
-                    val remoto = runCatching { gson.fromJson(json, Payload::class.java) }.getOrNull()
-                    if (remoto != null) {
-                        // Gson arma esto con reflection (Unsafe.allocateInstance),
-                        // sin pasar por el constructor de Kotlin: un blob viejo en
-                        // la nube -guardado por una versión de la app anterior a
-                        // este cambio, que no tenía estos tres campos- deja acá
-                        // NULL en tiempo de ejecución pese a que el tipo declarado
-                        // es no-nulable (List/Map "no nulos" de Kotlin no protegen
-                        // de esto). Sin el orEmpty()/?: acá, el primer sync de
-                        // cualquier cuenta que ya sincronizaba antes de este
-                        // cambio reventaba con NullPointerException.
-                        Favorites.mergeFromRemote(
-                            context, remoto.favoritos.orEmpty(), remoto.favoritosBorrados.orEmpty()
-                        )
-                        ContinueWatching.mergeFromRemote(
-                            context, remoto.continuar.orEmpty(), remoto.continuarBorrados.orEmpty()
-                        )
-                        History.mergeFromRemote(
-                            context, remoto.historial.orEmpty(), remoto.historialBorradoEn ?: 0L,
-                            // Blob viejo de la nube: el campo no existe y llega null
-                            remoto.historialBorradoPorTipo.orEmpty(),
-                            remoto.historialBorradosItems.orEmpty()
-                        )
-                        backupNow(context)
-                    }
-                    ui.post { onDone(remoto != null) }
-                }
+                if (!response.isSuccessful) alTerminar(false, null)
+                else alTerminar(true, response.body()?.datos)
             }
 
             override fun onFailure(call: Call<SyncGetResponse>, t: Throwable) {
-                onDone(false)
+                alTerminar(false, null)
             }
         })
     }
+
+    private fun aplicarRemoto(
+        context: Context,
+        ok: Boolean,
+        json: String?,
+        onDone: (ok: Boolean) -> Unit
+    ) {
+        if (!ok) {
+            onDone(false)
+            return
+        }
+        if (json.isNullOrBlank()) {
+            // Nada en la nube todavía (perfil nuevo, cuenta nueva, o recién
+            // subiendo este código por primera vez a un usuario que ya tenía
+            // favoritos/historial locales). Sin esto, esos datos locales
+            // quedaban solo en el equipo hasta el próximo cambio manual.
+            backupNow(context) { okSubida -> ui.post { onDone(okSubida) } }
+            return
+        }
+        worker.execute {
+            val remoto = runCatching { gson.fromJson(json, Payload::class.java) }.getOrNull()
+            if (remoto != null) {
+                // Gson arma esto con reflection (Unsafe.allocateInstance),
+                // sin pasar por el constructor de Kotlin: un blob viejo en
+                // la nube -guardado por una versión de la app anterior a
+                // este cambio, que no tenía estos tres campos- deja acá
+                // NULL en tiempo de ejecución pese a que el tipo declarado
+                // es no-nulable (List/Map "no nulos" de Kotlin no protegen
+                // de esto). Sin el orEmpty()/?: acá, el primer sync de
+                // cualquier cuenta que ya sincronizaba antes de este
+                // cambio reventaba con NullPointerException.
+                Favorites.mergeFromRemote(
+                    context, remoto.favoritos.orEmpty(), remoto.favoritosBorrados.orEmpty()
+                )
+                ContinueWatching.mergeFromRemote(
+                    context, remoto.continuar.orEmpty(), remoto.continuarBorrados.orEmpty()
+                )
+                History.mergeFromRemote(
+                    context, remoto.historial.orEmpty(), remoto.historialBorradoEn ?: 0L,
+                    // Blob viejo de la nube: el campo no existe y llega null
+                    remoto.historialBorradoPorTipo.orEmpty(),
+                    remoto.historialBorradosItems.orEmpty()
+                )
+                backupNow(context)
+            }
+            ui.post { onDone(remoto != null) }
+        }
+    }
 }
+
+/**
+ * Nombre de perfil -> parte de la clave en la nube. Minúsculas, sin tildes
+ * ni espacios ni símbolos ("Juan" y " juan " quedan iguales). Lo usan
+ * DataSync y los tests.
+ */
+internal fun slugPerfil(nombre: String): String =
+    java.text.Normalizer.normalize(nombre.trim().lowercase(), java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "")
+        .replace(Regex("[^a-z0-9]+"), "_")
+        .trim('_')
+        .take(40)
+        .ifEmpty { "perfil" }
