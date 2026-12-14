@@ -112,7 +112,7 @@ class SettingsActivity : AppCompatActivity() {
         val sistemaActual = Session.server(this)
             .takeIf { it.isNotBlank() }
             ?.let { Servers.labelFor(it) } ?: "—"
-        binding.tvServer.text = getString(R.string.settings_on_server, sistemaActual)
+        binding.tvServer.text = textoSistemaYPerfil(sistemaActual)
         binding.rowSwitchProfile.setOnClickListener { showProfileMenu() }
         binding.btnLogout.setOnClickListener { confirmLogout() }
         // Código de errores: para equipos (sobre todo TV box) donde no hay
@@ -191,7 +191,7 @@ class SettingsActivity : AppCompatActivity() {
         val sistemaActual = Session.server(this)
             .takeIf { it.isNotBlank() }
             ?.let { Servers.labelFor(it) } ?: "—"
-        binding.tvServer.text = getString(R.string.settings_on_server, sistemaActual)
+        binding.tvServer.text = textoSistemaYPerfil(sistemaActual)
 
         // tvCrashLogState y tvDataSyncState están ocultos (gone): no se actualizan.
     }
@@ -240,7 +240,7 @@ class SettingsActivity : AppCompatActivity() {
             "🗑️  ${getString(R.string.clear_activity_title)}"
         )
         AlertDialog.Builder(this, R.style.AppDialog)
-            .setTitle(getString(R.string.profile_manage))
+            .setTitle(Profiles.active(this)?.name?.let { getString(R.string.profile_manage) + ": " + it } ?: getString(R.string.profile_manage))
             .setItems(opciones) { _, which ->
                 when (which) {
                     0 -> ProfileSelectorActivity.start(this, fromSettings = true)
@@ -527,6 +527,13 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /** Prueba directa contra el panel para ver qué endpoint falla y por qué. */
+    /** "Perfil: Juan · Usted está usando el sistema: Sistema L" (sin perfil, solo el sistema). */
+    private fun textoSistemaYPerfil(sistemaActual: String): String {
+        val sistema = getString(R.string.settings_on_server, sistemaActual)
+        val perfil = Profiles.active(this)?.name ?: return sistema
+        return "Perfil: $perfil\n$sistema"
+    }
+
     private fun runDiagnostics() {
         val esperando = AlertDialog.Builder(this)
             .setTitle(R.string.diag_title)
